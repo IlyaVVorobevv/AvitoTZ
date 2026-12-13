@@ -10,6 +10,17 @@ from scipy.sparse import hstack
 
 V = ['Goods', 'Transport', 'Realty', 'Services']
 NUM = re.compile(r'\d+(?:(?:[ \u00a0\u202f.,]\d{3})(?!\d))*(?:[.,]\d+)?')
+WRITTEN_NUM = re.compile(r"\d+(?:(?:['’ \u00a0\u202f.,]\d{3})(?!\d))*(?:[.,]\d+)?")
+APOSTROPHE_GROUPS = re.compile(r"\d{1,3}(?:['’]\d{3})+")
+COLLOQUIAL_UNIT = re.compile(r'\s*(?:милл?\.?|миль\.?|млрд\.?|тысч\.?|ты[шщ]\.?|тиш\.?|м\s*р\.?)(?![а-яa-z])', re.I)
+EXTRA_CURRENCY = re.compile(r'\s*(?:[₽$€]|р[эе]|дирхам(?:а|ов)?|тенге|сом(?:а|ов)?)(?![а-яa-z])', re.I)
+PREFIX_AMOUNT = re.compile(
+    r'(?<![а-яa-z\d])(?:миллион(?:а|ов)?|лям(?:а|ов)?|милл?\.?|тысяч(?:а|и|у|ей)?|'
+    r'тыщ(?:а|и|у)?|тыс\.?|млн\.)\s+\d{1,3}(?![\d.,])', re.I
+)
+COMPOUND_AMOUNT = re.compile(r'(?:млн\.?|милл?\.?|лям|миль\.?|[mм]\.?)\s+\d{1,3}(?![\d.,])', re.I)
+WRITTEN_RATE = re.compile(r'\s+(?:в|за)\s+(?:месяц|мес\.?|сутки|час|день|квадрат|квадратный метр|занятие|урок)(?![а-яa-z])', re.I)
+CURRENCY_SYMBOLS = frozenset('₽$€')
 
 # Обозначения тысяч и миллионов
 UNIT = re.compile(
@@ -50,7 +61,7 @@ WORD = re.compile(
     r'десять|\w{3,8}надцать|'
     r'двадцать|тридцать|сорок|пятьдесят|'
     r'шестьдесят|семьдесят|восемьдесят|девяносто|'
-    
+
     r'сто|двести|триста|четыреста|пятьсот|'
     r'шестьсот|семьсот|восемьсот|девятьсот|тр[её]хсот|'
     r'полтора|полторы|'
@@ -163,6 +174,32 @@ def extract(s):
             if not s[w[j - 1].end():w[j].start()].isspace():
                 break
             add(m.start(), w[j].end())
+    for number in WRITTEN_NUM.finditer(s):
+        start, end = number.span()
+        if APOSTROPHE_GROUPS.fullmatch(number.group()):
+            out.add((start, end))
+            if start and s[start - 1] in CURRENCY_SYMBOLS:
+                out.add((start - 1, end))
+        if end < len(s) and s[end] in CURRENCY_SYMBOLS:
+            out.add((start, end + 1))
+        extra = COLLOQUIAL_UNIT.match(s, end) or EXTRA_CURRENCY.match(s, end)
+        if extra:
+            out.add((start, extra.end()))
+            currency = CUR.match(s, extra.end())
+            if currency:
+                out.add((start, currency.end()))
+        compound = COMPOUND_AMOUNT.match(s, end)
+        if compound:
+            out.add((start, compound.end()))
+            suffix = UNIT.match(s, compound.end()) or CUR.match(s, compound.end())
+            if suffix:
+                out.add((start, suffix.end()))
+
+    out.update(match.span() for match in PREFIX_AMOUNT.finditer(s))
+    for start, end in tuple(out):
+        rate = WRITTEN_RATE.match(s, end)
+        if rate and any(char.isdigit() for char in s[start:end]):
+            out.add((start, rate.end()))
     return sorted(out)
 
 def norm(s):
@@ -171,6 +208,12 @@ def norm(s):
 
 def amount(s):
     """Примерное преобразование цены из сообщения в число"""
+    if PREFIX_AMOUNT.fullmatch(s):
+        number = NUM.search(s)
+        factor = 1000 if s.lower().startswith('ты') else 1000000
+        return float(number.group()) * factor
+    if APOSTROPHE_GROUPS.match(s):
+        s = s.replace("'", '').replace('’', '')
     m = NUM.search(s)
     if not m:
         return 0.0
@@ -364,7 +407,7 @@ def main():
 
     (ct, xt, tt), (cv, xv, tv), (ce, xe, te) = ds
 
-    model = CatBoostClassifier(iterations=650, depth=7, learning_rate=0.1, thread_count=args.threads, verbose=100, random_seed=42, allow_writing_files=False)
+    model = CatBoostClassifier(iterations=700, depth=7, learning_rate=0.1, thread_count=args.threads, verbose=100, random_seed=42, allow_writing_files=False)
     model.fit(xt, ct.y, eval_set=(xv, cv.y), early_stopping_rounds=80)
     cbv = model.predict_proba(xv)[:, 1]
     cbe = model.predict_proba(xe)[:, 1]
