@@ -1,0 +1,12 @@
+/data/
+*.csv
+*.zip
+*.cbm
+*.pkl
+*.joblib
+.venv/
+.venv312/
+.idea/
+__pycache__/
+.ipynb_checkpoints/
+catboost_info/
